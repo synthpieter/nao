@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import nao_core.templates.engine as engine_module
-from nao_core.config.llm import LLMConfig, LLMProvider, ProviderConfig
+from nao_core.config.llm import LLMConfig, LLMProvider, ModelConfig, ProviderConfig
 from nao_core.templates.engine import (
     ANTHROPIC_MAX_OUTPUT_TOKENS,
     DEFAULT_TEMPLATES_DIR,
@@ -392,6 +392,38 @@ class TestTemplateEngine:
             modelId=BEDROCK_MODEL,
             messages=[{"role": "user", "content": [{"text": "summarize this"}]}],
         )
+
+    def test_generate_bedrock_sends_temperature_from_model_settings(self, tmp_path: Path, monkeypatch):
+        llm = _bedrock_llm(aws_region="us-west-2")
+        llm.providers[0].models = [ModelConfig(id=BEDROCK_MODEL, settings={"temperature": 0.2})]
+        engine = TemplateEngine(project_path=tmp_path, llm_config=llm)
+
+        fake_client = MagicMock()
+        fake_client.converse.return_value = {"output": {"message": {"content": [{"text": "Bedrock summary"}]}}}
+        fake_boto3 = MagicMock()
+        fake_boto3.client.return_value = fake_client
+        monkeypatch.setitem(sys.modules, "boto3", fake_boto3)
+
+        engine._generate_bedrock(BEDROCK_MODEL, "summarize this")
+
+        assert fake_client.converse.call_args.kwargs["inferenceConfig"] == {"temperature": 0.2}
+
+    @pytest.mark.parametrize(
+        ("settings", "default", "expected"),
+        [
+            (None, None, {}),
+            (None, 0, {"temperature": 0}),
+            ({"temperature": 0.3}, 0, {"temperature": 0.3}),
+            ({"temperature": None}, 0, {}),
+        ],
+    )
+    def test_temperature_kwargs(self, tmp_path: Path, settings, default, expected):
+        """Model settings win over the provider default, and an explicit null omits temperature."""
+        llm = _openai_llm()
+        llm.providers[0].models = [ModelConfig(id="gpt-4.1-mini", settings=settings)]
+        engine = TemplateEngine(project_path=tmp_path, llm_config=llm)
+
+        assert engine._temperature_kwargs("gpt-4.1-mini", default) == expected
 
     def test_generate_bedrock_rejects_partial_static_credentials(self, tmp_path: Path):
         """Providing only one of access_key/secret_key should fail with a clear error."""

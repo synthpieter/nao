@@ -163,6 +163,13 @@ class TemplateEngine:
 
         raise RuntimeError(f"Unsupported LLM provider '{self.llm_config.provider.value}' for ai_summary generation.")
 
+    def _temperature_kwargs(self, model: str, default: float | None = None) -> dict[str, float]:
+        """Temperature from the model's `settings`, else `default`. An explicit null omits it."""
+        model_config = self.llm_config.model(model) if self.llm_config else None
+        settings = (model_config.settings if model_config else None) or {}
+        temperature = settings.get("temperature", default)
+        return {} if temperature is None else {"temperature": temperature}
+
     def _generate_openai_compatible(self, model: str, prompt_text: str) -> str:
         """Generate text via OpenAI-compatible chat completion APIs."""
         from nao_core.deps import require_dependency
@@ -188,6 +195,7 @@ class TemplateEngine:
         response = client.chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": prompt_text}],
+            **self._temperature_kwargs(model),
         )
         if response.choices and response.choices[0].finish_reason == "length":
             _warn_truncated_output(model)
@@ -218,6 +226,7 @@ class TemplateEngine:
             model=model,
             max_tokens=ANTHROPIC_MAX_OUTPUT_TOKENS,
             messages=[{"role": "user", "content": prompt_text}],
+            **self._temperature_kwargs(model),
         )
         if response.stop_reason == "max_tokens":
             _warn_truncated_output(model)
@@ -248,8 +257,8 @@ class TemplateEngine:
         messages: list[MessagesTypedDict] = [{"role": "user", "content": prompt_text}]
         response = client.chat.complete(
             model=model,
-            temperature=0,
             messages=messages,
+            **self._temperature_kwargs(model, default=0),
         )
         if response.choices and response.choices[0].finish_reason in ("length", "model_length"):
             _warn_truncated_output(model)
@@ -285,7 +294,7 @@ class TemplateEngine:
         response = client.models.generate_content(
             model=model,
             contents=prompt_text,
-            config=types.GenerateContentConfig(temperature=0),
+            config=types.GenerateContentConfig(**self._temperature_kwargs(model, default=0)),
         )
         if response.candidates and response.candidates[0].finish_reason == types.FinishReason.MAX_TOKENS:
             _warn_truncated_output(model)
@@ -305,7 +314,7 @@ class TemplateEngine:
         response = ollama.chat(
             model=model,
             messages=[{"role": "user", "content": prompt_text}],
-            options={"temperature": 0},
+            options=self._temperature_kwargs(model, default=0),
         )
         content = response.get("message", {}).get("content")
         if not content:
@@ -333,9 +342,11 @@ class TemplateEngine:
             client_kwargs["aws_secret_access_key"] = self.llm_config.secret_key
 
         client = boto3.client("bedrock-runtime", **client_kwargs)
+        inference_config = self._temperature_kwargs(model)
         response = client.converse(
             modelId=model,
             messages=[{"role": "user", "content": [{"text": prompt_text}]}],
+            **({"inferenceConfig": inference_config} if inference_config else {}),
         )
 
         content_blocks = response.get("output", {}).get("message", {}).get("content", [])
